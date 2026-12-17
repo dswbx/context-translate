@@ -26,9 +26,9 @@ The POC is a learning artifact. It is not the production app foundation by defau
 Requirements:
 
 - macOS
-- Xcode Command Line Tools or Xcode with Swift installed
+- full Xcode (Command Line Tools alone cannot build the SwiftUI macros)
 - optional: Ollama running locally for local AI responses
-- optional: OpenRouter API key for cloud model responses
+- optional: OpenRouter, OpenAI or Anthropic (Claude) API key for cloud model responses
 
 Run:
 
@@ -36,6 +36,8 @@ Run:
 cd poc
 swift run
 ```
+
+If `xcode-select` points to the Command Line Tools, run `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift run` instead.
 
 The app appears in the macOS menu bar as `Context`. Use `Open Assistant` from the menu bar, or press `Command+Option+E` to open the floating bubble from the current selection.
 
@@ -74,6 +76,11 @@ On first launch, open Settings and choose an AI provider:
 
 - **Ollama:** start Ollama locally, refresh models, then select a model.
 - **OpenRouter:** add an API key, enter a model ID, then test the connection.
+- **OpenAI:** add an API key, refresh models, pick a model, then test the connection.
+- **Claude:** add an Anthropic API key, refresh models, pick a model, then test the connection. The default model is Claude Haiku 5.5.
+- **Apple Intelligence:** run the readiness test in Settings.
+
+API keys are stored in macOS Keychain and stay saved for the next run.
 
 ## Troubleshooting
 

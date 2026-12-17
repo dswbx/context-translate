@@ -257,6 +257,38 @@ Add entries in this format:
 **Recommendation:** Keep `Command+Q` as quit and use `Command+W` only to close the active assistant window or currently visible assistant surface.
 **Carry forward:** Yes.
 
+### 2026-05-07 - Apple Intelligence Needs A Readiness Gate
+
+**Area:** AI
+**Observed:** Apple Intelligence can be exposed as a third POC provider beside Ollama and OpenRouter, but it has runtime prerequisites that are different from both: eligible Mac, enabled Apple Intelligence, ready local Foundation Models assets, supported languages, and installed Apple Translation language pairs. The installed SDK exposes Foundation Models and Translation, but does not expose the documented `TranslationSession.Strategy.highFidelity` API.
+**Why it matters:** Apple Intelligence is attractive as a privacy-first provider, but it cannot be treated like a saved API key or a manually selected Ollama model. The app must prove readiness before routing user text through it, and it must explain setup failures clearly.
+**Recommendation:** Keep Apple Intelligence as an optional discovery provider. Gate it behind a Settings test that performs a small Foundation Models JSON generation and a small Apple Translation request for the selected language pair. If Apple later fails at request time, show the Apple-specific reason and do not silently fall back to another provider. When the language pair is supported but not installed, point the user to System Settings > General > Language & Region > Translation Languages.
+**Carry forward:** Yes.
+
+### 2026-05-07 - Apple Foundation Models Need Explicit Language Boundaries
+
+**Area:** AI
+**Observed:** Apple Intelligence could return selected-term context translations that mixed English and German when the prompt only implied that `contextTranslations` should be in the user's native language.
+**Why it matters:** The Explain detail pane needs a dependable target-language anchor before meaning details. Mixed-language selected-term translations make the app feel unreliable for the core use case.
+**Recommendation:** Provider prompts should state field-level language rules explicitly: context translations in the user's native language only; meaning, contextual meaning, tone, and examples in the source language only; no mixed-language fields.
+**Carry forward:** Yes.
+
+### 2026-08-07 - Codex CLI Can Bridge User Authentication But Has Agent Overhead
+
+**Area:** model providers
+**Observed:** The POC can locate a GUI-invisible Codex executable through conventional macOS paths, confirm the user's existing ChatGPT-backed login with `codex login status`, discover the installed CLI's visible model catalog through `codex debug models`, and execute cancellable read-only prompts without reading credential or model-cache files. On this Mac the live catalog returned five visible models. A minimal live generation succeeded, but the CLI loaded substantial agent context and reported roughly 8,950 tokens for an exact `OK` response. Trying `--ignore-user-config` did not remove all plugin and skill loading in the installed CLI build and reported even higher token use.
+**Why it matters:** Subscription-backed CLI access is technically viable and removes API-key setup, but Codex is a full coding agent rather than a lightweight inference transport. Startup latency, large hidden context, CLI version drift, and the experimental model-catalog command can make it expensive and fragile for frequent translation calls.
+**Recommendation:** Keep Codex CLI as an explicitly experimental POC provider beside Ollama and OpenRouter. Discover models dynamically, preserve CLI Default when discovery fails, isolate each call in an ephemeral temporary directory with a read-only sandbox, and do not make Codex the production default without latency and usage evaluation plus confirmation that third-party subscription-backed use is supported.
+**Carry forward:** Yes, as a provider experiment and risk input rather than a production commitment.
+
+### 2026-08-07 - Codex Speed Controls Help More Than Process Warming
+
+**Area:** model providers
+**Observed:** On the installed Codex CLI 0.142.5, process startup measured about 0.14 seconds, live `codex debug models` took about 2.9-3.3 seconds, and `codex debug models --bundled` took about 0.03 seconds. Every visible model advertised Low reasoning, while GPT-5.5 and GPT-5.4 advertised a priority service tier named Fast with a catalog description of roughly 1.5x speed and increased usage. The experimental app-server can keep a CLI process alive, but it does not remove the large coding-agent instruction prefix from a fresh isolated request.
+**Why it matters:** Model refresh latency and generation latency are separate. A bundled catalog can make Settings immediate, while Low reasoning and a capability-gated Fast option can reduce generation time. A persistent protocol would add lifecycle and versioning complexity for comparatively little measured process-startup savings.
+**Recommendation:** Default language-assistance requests to Low reasoning, expose Fast only from advertised service-tier metadata, load the bundled catalog immediately, retain live Refresh as the account-authoritative check, and defer app-server integration until end-to-end latency measurements show process warming is worth its protocol cost.
+**Carry forward:** Yes, as provider UX and performance guidance.
+
 ## Extraction Checklist
 
 Before writing the real MVP implementation plan, summarize:

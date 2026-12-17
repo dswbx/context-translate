@@ -361,3 +361,84 @@ Chronological log of meaningful work. Agents must update this before ending a se
 **Checks run:** `swift build`; `git diff --check`
 **Decisions made:** Keep the provider response as structured alternatives, but render them inline for a denser detail pane.
 **Next step:** Manually check that long alternatives wrap cleanly in the Explain detail pane.
+
+## 2026-05-07 - Added Apple Intelligence Provider Spike
+
+**Task:** TASK-003
+**Summary:** Added Apple Intelligence as a third POC provider beside Ollama and OpenRouter, with Settings readiness testing for Foundation Models generation and Apple Translation before responses can be generated.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/README.md`, `docs/TERMINOLOGY.md`, `docs/DISCOVERY.md`, `tasks/PROGRESS.md`, `tasks/CURRENT.md`
+**Checks run:** `swift build`
+**Decisions made:** Apple Intelligence remains optional and readiness-gated. If it fails at request time, the POC shows the Apple-specific failure and does not silently fall back to Ollama or OpenRouter. The installed SDK does not expose `TranslationSession.Strategy.highFidelity`, so the spike uses the available Translation API and records that as a discovery finding.
+**Next step:** Run the POC, select Apple Intelligence in Settings, click Test Apple Intelligence, and manually verify Explain, selected-term detail, Composer, and Review if the readiness test passes.
+
+## 2026-05-07 - Clarified Apple Translation Language Installation
+
+**Task:** TASK-003
+**Summary:** Added explicit instructions for installing supported-but-missing Apple Translation languages in macOS System Settings.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/README.md`, `docs/DISCOVERY.md`, `tasks/PROGRESS.md`
+**Checks run:** `swift build`; `git diff --check`
+**Decisions made:** Keep the readiness behavior unchanged, but make the setup path visible in both the Apple provider status message and POC README.
+**Next step:** Re-run Test Apple Intelligence after downloading both translation languages from System Settings > General > Language & Region > Translation Languages.
+
+## 2026-05-07 - Tightened Apple Detail Prompt Language Boundaries
+
+**Task:** TASK-003
+**Summary:** Added explicit field-level language rules to the selected-term detail prompt so context translations stay in the user's native language and examples stay in the source language.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/main.swift`, `docs/DISCOVERY.md`, `tasks/PROGRESS.md`
+**Checks run:** `swift build`; `git diff --check`
+**Decisions made:** Treat mixed-language Apple detail output as a prompt-boundary issue. Use precise per-field language constraints rather than post-processing generated text.
+**Next step:** Re-test Apple Intelligence selected-term detail with Mine set to German and Theirs set to English; confirm Context translate contains German only.
+
+## 2026-05-07 - Corrected Explain Detail Language Contract
+
+**Task:** TASK-003
+**Summary:** Corrected the selected-term detail prompt so only Context translate uses the user's native language; Meaning, In this context, Tone, and Example stay in the source language.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/main.swift`, `docs/DISCOVERY.md`, `tasks/PROGRESS.md`
+**Checks run:** `swift build`; `git diff --check`
+**Decisions made:** Context translate is the native-language anchor. The rest of the explanation should remain in the source language so the user learns how the English term works.
+**Next step:** Re-test Apple Intelligence selected-term detail with Mine set to German and Theirs set to English; confirm only Context translate is German.
+
+## 2026-08-07 - Added Experimental Codex CLI Provider
+
+**Task:** TASK-003
+**Summary:** Added Codex CLI as an optional POC provider with CLI-owned authentication, conventional macOS executable discovery, dynamic model discovery, persisted model selection, read-only ephemeral generation, cancellation, Settings readiness controls, and focused subprocess tests.
+**Files changed:** `poc/Package.swift`, `poc/Sources/ContextTranslateDiscovery/CodexCLIRunner.swift`, `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/Tests/ContextTranslateDiscoveryTests/CodexCLIRunnerTests.swift`, `poc/scripts/reset-settings.sh`, `poc/README.md`, `docs/TERMINOLOGY.md`, `docs/DISCOVERY.md`, `tasks/CURRENT.md`, `tasks/PROGRESS.md`
+**Checks run:** `swift test` with the installed Xcode toolchain; `swift build`; `git diff --check`; `codex login status`; live `codex debug models`; live read-only `codex exec` smoke tests.
+**Decisions made:** Keep Codex CLI experimental and never read its credentials or model cache. Discover model slugs from the CLI and retain CLI Default as the fallback. Keep Ollama and OpenRouter because live discovery showed that even trivial Codex calls carry substantial agent-context and startup overhead.
+**Next step:** Run the POC and manually verify Codex model refresh, connection testing, Explain, selected-term detail, Composer, Review, and Stop behavior before deciding whether the provider feels useful enough to keep.
+
+## 2026-08-07 - Hardened Codex CLI Process And Provider State
+
+**Task:** TASK-003
+**Summary:** Closed final review gaps by force-stopping timeout-resistant CLI processes, preventing canceled requests from overwriting newer UI state, re-resolving the executable on refresh, distinguishing logged-out status from command failures, clearing stale provider output, and aligning saved-model fallback with the first visible CLI model.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/CodexCLIRunner.swift`, `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/Tests/ContextTranslateDiscoveryTests/CodexCLIRunnerTests.swift`, `tasks/PROGRESS.md`
+**Checks run:** 15 Swift tests with the installed Xcode toolchain; `swift build`; `bash -n poc/scripts/reset-settings.sh`; `git diff --check`; independent implementation review.
+**Decisions made:** Treat Stop and timeout as process-lifecycle guarantees, not only UI state changes. Keep CLI Default only when discovery returns no usable catalog; otherwise fall back to the first visible dynamically discovered model.
+**Next step:** Complete the manual POC interaction pass recorded in `tasks/CURRENT.md`.
+
+## 2026-08-07 - Added Adjustable Codex Speed Controls
+
+**Task:** TASK-003
+**Summary:** Added dynamically discovered Reasoning and Fast settings for Codex CLI, defaulted supported models to Low reasoning, applied the priority service tier only when advertised and enabled, and made Settings load the installed CLI's bundled model catalog before a live refresh.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/CodexCLIRunner.swift`, `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/Tests/ContextTranslateDiscoveryTests/CodexCLIRunnerTests.swift`, `poc/scripts/reset-settings.sh`, `poc/README.md`, `docs/DISCOVERY.md`, `tasks/CURRENT.md`, `tasks/PROGRESS.md`
+**Checks run:** 23 Swift tests and Swift build using the full Xcode toolchain with an isolated SwiftPM scratch path; `bash -n poc/scripts/reset-settings.sh`; `git diff --check`; live installed-CLI catalog and configuration probes; independent implementation review.
+**Decisions made:** Prefer Low reasoning and capability-gated Fast over the experimental persistent app-server. Use `debug models --bundled` for immediate Settings data and keep explicit live Refresh for current account availability.
+**Next step:** Package and run the POC, then compare Codex response latency across Low/Medium and Fast on/off for the same Explain and Composer inputs.
+
+## 2026-08-07 - Shortened Menu-Bar Label
+
+**Task:** TASK-003
+**Summary:** Changed the visible menu-bar status-item label from `Translator` to `T` while retaining the descriptive Settings toggle copy.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/README.md`, `tasks/CURRENT.md`, `tasks/PROGRESS.md`
+**Checks run:** Swift build with the full Xcode toolchain; `git diff --check`.
+**Decisions made:** Use the compact `T` only for the constrained menu-bar surface.
+**Next step:** Confirm the packaged app displays `T` in the menu bar.
+
+## 2026-12-17 - Replaced Codex CLI With OpenAI And Claude API Providers
+
+**Task:** TASK-003
+**Summary:** Reviewed the POC (`docs/REVIEW-2026-12-17.md`). Removed the Codex CLI provider because it was too slow. Added OpenAI and Claude (Anthropic) providers with API keys stored in one Keychain item. Added a provider structure with a shared HTTP client and typed errors. Added an "Open at login" setting. The app no longer captures text or opens a window at launch. Fixed clipboard restore, bubble position, Composer/Review cancellation, false "Stopped." status, Shift-only shortcuts and hotkey rollback.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/Providers/*`, `poc/Sources/ContextTranslateDiscovery/LoginItemController.swift`, `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/Tests/ContextTranslateDiscoveryTests/*`, `poc/scripts/reset-settings.sh`, `poc/README.md`, `README.md`, `docs/REVIEW-2026-12-17.md`
+**Checks run:** `swift build` and `swift test` (38 tests) with full Xcode; packaged app run by hand; Claude provider tested with a real API key.
+**Decisions made:** Claude subscription (OAuth) tokens are not supported; the app needs a Console API key. Default Claude model is `claude-haiku-5-5` at low effort. OpenAI has no fixed default model.
+**Next step:** Work through the open items in `docs/REVIEW-2026-12-17.md` (async capture, clipboard fallback, Recapture source app, stable signing, release workflow).
