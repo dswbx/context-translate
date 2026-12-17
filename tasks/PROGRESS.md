@@ -433,3 +433,12 @@ Chronological log of meaningful work. Agents must update this before ending a se
 **Checks run:** Swift build with the full Xcode toolchain; `git diff --check`.
 **Decisions made:** Use the compact `T` only for the constrained menu-bar surface.
 **Next step:** Confirm the packaged app displays `T` in the menu bar.
+
+## 2026-12-17 - Replaced Codex CLI With OpenAI And Claude API Providers
+
+**Task:** TASK-003
+**Summary:** Reviewed the POC (`docs/REVIEW-2026-12-17.md`). Removed the Codex CLI provider because it was too slow. Added OpenAI and Claude (Anthropic) providers with API keys stored in one Keychain item. Added a provider structure with a shared HTTP client and typed errors. Added an "Open at login" setting. The app no longer captures text or opens a window at launch. Fixed clipboard restore, bubble position, Composer/Review cancellation, false "Stopped." status, Shift-only shortcuts and hotkey rollback.
+**Files changed:** `poc/Sources/ContextTranslateDiscovery/Providers/*`, `poc/Sources/ContextTranslateDiscovery/LoginItemController.swift`, `poc/Sources/ContextTranslateDiscovery/main.swift`, `poc/Tests/ContextTranslateDiscoveryTests/*`, `poc/scripts/reset-settings.sh`, `poc/README.md`, `README.md`, `docs/REVIEW-2026-12-17.md`
+**Checks run:** `swift build` and `swift test` (38 tests) with full Xcode; packaged app run by hand; Claude provider tested with a real API key.
+**Decisions made:** Claude subscription (OAuth) tokens are not supported; the app needs a Console API key. Default Claude model is `claude-haiku-5-5` at low effort. OpenAI has no fixed default model.
+**Next step:** Work through the open items in `docs/REVIEW-2026-12-17.md` (async capture, clipboard fallback, Recapture source app, stable signing, release workflow).

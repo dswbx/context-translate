@@ -31,24 +31,20 @@ final class DiscoveryStore: ObservableObject {
     @Published var selectedProvider: AIProvider
     @Published var ollamaModels: [String]
     @Published var selectedOllamaModel: String
-    @Published var codexModels: [CodexCLIModel]
-    @Published var selectedCodexModel: String
-    @Published var selectedCodexReasoningEffort: String
-    @Published var isCodexFastModeEnabled: Bool
-    @Published var selectedOpenRouterModel: String
-    @Published var openRouterAPIKeyInput: String
+    /// Selected model per key provider (OpenRouter, OpenAI, Claude).
+    @Published var cloudModelSelections: [AIProvider: String]
+    @Published var providerModels: [AIProvider: [ProviderModel]]
+    @Published var apiKeyInputs: [AIProvider: String]
+    /// Mirrors UserDefaults "has key" flags so the UI does not read Keychain.
+    @Published var apiKeyFlags: [AIProvider: Bool]
+    @Published var providerStatusMessages: [AIProvider: String]
+    @Published var busyProviders: Set<AIProvider>
     @Published var myLanguage: LanguageOption
     @Published var theirLanguage: LanguageOption
     @Published var ollamaStatusMessage: String
-    @Published var openRouterStatusMessage: String
-    @Published var codexStatusMessage: String
     @Published var appleIntelligenceStatusMessage: String
-    @Published var hasOpenRouterAPIKey: Bool
     @Published var isCheckingOllama: Bool
-    @Published var isTestingOpenRouter: Bool
-    @Published var isCheckingCodex: Bool
     @Published var isTestingAppleIntelligence: Bool
-    @Published var codexReadiness: CodexCLIReadiness
     @Published var appleIntelligenceReadiness: AppleIntelligenceReadiness
     @Published var isGeneratingTranslation: Bool
     @Published var isGeneratingDetail: Bool
@@ -59,21 +55,18 @@ final class DiscoveryStore: ObservableObject {
     @Published var showsMenuBarItem: Bool
     @Published var globalShortcut: GlobalShortcut
     @Published var isRecordingShortcut: Bool
+    /// Error or hint for the shortcut row in Settings.
+    @Published var shortcutMessage: String?
+    /// True when the global hotkey is registered with the system.
+    @Published var isHotKeyRegistered: Bool
 
-    private let selectedModelKey = "ContextDiscovery.SelectedOllamaModel"
+    private let selectedModelKey = AIProvider.ollama.modelDefaultsKey ?? "ContextDiscovery.SelectedOllamaModel"
     private let selectedProviderKey = "ContextDiscovery.SelectedProvider"
-    private let selectedCodexModelKey = "ContextDiscovery.SelectedCodexModel"
-    private let codexReasoningEffortKey = "ContextDiscovery.CodexReasoningEffort"
-    private let codexFastModeKey = "ContextDiscovery.CodexFastMode"
-    private let selectedOpenRouterModelKey = "ContextDiscovery.SelectedOpenRouterModel"
     private let myLanguageKey = "ContextDiscovery.MyLanguage"
     private let theirLanguageKey = "ContextDiscovery.TheirLanguage"
     private let showsMenuBarItemKey = "ContextDiscovery.ShowsMenuBarItem"
     private let shortcutKeyCodeKey = "ContextDiscovery.Shortcut.KeyCode"
     private let shortcutModifiersKey = "ContextDiscovery.Shortcut.Modifiers"
-    private let openRouterKeychainService = "ContextTranslateDiscovery.OpenRouter"
-    private let openRouterKeychainAccount = "apiKey"
-    private let openRouterHasAPIKeyKey = "ContextDiscovery.OpenRouter.HasAPIKey"
     private var selectedToken: WordToken?
     private var translationTask: Task<Void, Never>?
     private var detailTask: Task<Void, Never>?
@@ -81,23 +74,30 @@ final class DiscoveryStore: ObservableObject {
     private var reviewTask: Task<Void, Never>?
     private var lastGeneratedComposerInput: String?
     private var lastReviewedSentence: String?
-    private var cachedOpenRouterAPIKey: String?
-    private var codexRunner: CodexCLIRunner
-    private var codexCatalogLoadState = CodexCatalogLoadState()
+    private let apiKeyStore = APIKeyStore()
     private var translationRequestID: UUID?
     private var detailRequestID: UUID?
     private var composerRequestID: UUID?
     private var reviewRequestID: UUID?
     private var shortcutRecordingMonitor: Any?
     var menuBarVisibilityDidChange: ((Bool) -> Void)?
-    var shortcutDidChange: ((GlobalShortcut) -> Void)?
+    /// Registers the new shortcut. Returns false if the system refused it.
+    var shortcutDidChange: ((GlobalShortcut) -> Bool)?
 
     init(capture: TextCaptureResult) {
         let savedMyLanguage = LanguageOption.savedValue(forKey: myLanguageKey, fallback: .german)
         let savedTheirLanguage = LanguageOption.savedValue(forKey: theirLanguageKey, fallback: .english)
         let savedProvider = AIProvider.savedValue(forKey: selectedProviderKey, fallback: .ollama)
         let initialProvider = savedProvider
-        let hasOpenRouterKey = UserDefaults.standard.bool(forKey: openRouterHasAPIKeyKey)
+        var keyFlags: [AIProvider: Bool] = [:]
+        var modelSelections: [AIProvider: String] = [:]
+        var keyStatusMessages: [AIProvider: String] = [:]
+        for provider in AIProvider.keyProviders {
+            let hasKey = provider.hasAPIKeyDefaultsKey.map { UserDefaults.standard.bool(forKey: $0) } ?? false
+            keyFlags[provider] = hasKey
+            modelSelections[provider] = provider.modelDefaultsKey.flatMap { UserDefaults.standard.string(forKey: $0) } ?? provider.defaultModel
+            keyStatusMessages[provider] = hasKey ? "Key stored in Keychain." : "Add your \(provider.apiKeyLabel) to use \(provider.name)."
+        }
         let savedShowsMenuBarItem = UserDefaults.standard.object(forKey: showsMenuBarItemKey) as? Bool ?? true
         let savedShortcut = GlobalShortcut.savedValue(
             keyCodeKey: shortcutKeyCodeKey,
@@ -113,7 +113,7 @@ final class DiscoveryStore: ObservableObject {
         self.savedPhrases = [PhraseExplanation.sampleLearningItem]
         self.composerInput = ""
         self.composerOutputs = .empty
-        self.composerStatusMessage = "Write a thought, then compose it with a local model."
+        self.composerStatusMessage = "Write a thought, then compose it."
         self.reviewSentence = ""
         self.reviewIntent = ""
         self.reviewFeedback = nil
@@ -125,22 +125,16 @@ final class DiscoveryStore: ObservableObject {
         self.selectedProvider = initialProvider
         self.ollamaModels = []
         self.selectedOllamaModel = UserDefaults.standard.string(forKey: selectedModelKey) ?? ""
-        self.codexModels = []
-        self.selectedCodexModel = UserDefaults.standard.string(forKey: selectedCodexModelKey) ?? ""
-        self.selectedCodexReasoningEffort = UserDefaults.standard.string(forKey: codexReasoningEffortKey) ?? "low"
-        self.isCodexFastModeEnabled = UserDefaults.standard.bool(forKey: codexFastModeKey)
-        self.selectedOpenRouterModel = UserDefaults.standard.string(forKey: selectedOpenRouterModelKey) ?? "openrouter/auto"
-        self.openRouterAPIKeyInput = ""
+        self.cloudModelSelections = modelSelections
+        self.providerModels = [:]
+        self.apiKeyInputs = [:]
+        self.apiKeyFlags = keyFlags
+        self.providerStatusMessages = keyStatusMessages
+        self.busyProviders = []
         self.ollamaStatusMessage = "Ollama has not been checked yet."
-        self.openRouterStatusMessage = hasOpenRouterKey ? "OpenRouter API key is stored in Keychain." : "Add an OpenRouter API key to use cloud models."
-        self.codexStatusMessage = CodexCLIReadiness.unknown.message
         self.appleIntelligenceStatusMessage = "Test Apple Intelligence before turning it on."
-        self.hasOpenRouterAPIKey = hasOpenRouterKey
         self.isCheckingOllama = false
-        self.isTestingOpenRouter = false
-        self.isCheckingCodex = false
         self.isTestingAppleIntelligence = false
-        self.codexReadiness = .unknown
         self.appleIntelligenceReadiness = .unknown
         self.isGeneratingTranslation = false
         self.isGeneratingDetail = false
@@ -151,7 +145,8 @@ final class DiscoveryStore: ObservableObject {
         self.showsMenuBarItem = savedShowsMenuBarItem
         self.globalShortcut = savedShortcut
         self.isRecordingShortcut = false
-        self.codexRunner = CodexCLIRunner()
+        self.shortcutMessage = nil
+        self.isHotKeyRegistered = false
         self.translationStatusMessage = providerReadyMessage(for: initialProvider)
     }
 
@@ -187,41 +182,38 @@ final class DiscoveryStore: ObservableObject {
         isProviderConfigured(selectedProvider)
     }
 
-    var selectedOpenRouterModelText: String {
-        selectedOpenRouterModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    func hasAPIKey(_ provider: AIProvider) -> Bool {
+        apiKeyFlags[provider] ?? false
     }
 
-    var codexExecutablePath: String? {
-        codexRunner.executablePath
+    func isBusy(_ provider: AIProvider) -> Bool {
+        busyProviders.contains(provider)
     }
 
-    var selectedCodexModelDisplayName: String {
-        guard !selectedCodexModel.isEmpty else {
-            return "CLI Default"
+    func statusMessage(for provider: AIProvider) -> String {
+        providerStatusMessages[provider] ?? ""
+    }
+
+    func models(for provider: AIProvider) -> [ProviderModel] {
+        providerModels[provider] ?? []
+    }
+
+    /// Trimmed model ID. Empty when no model is chosen.
+    func selectedModel(for provider: AIProvider) -> String {
+        switch provider {
+        case .ollama:
+            return selectedOllamaModel
+        case .appleIntelligence:
+            return ""
+        case .openRouter, .openAI, .anthropic:
+            return (cloudModelSelections[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-
-        return codexModels.first(where: { $0.slug == selectedCodexModel })?.displayName
-            ?? selectedCodexModel
     }
 
-    var selectedCodexModelConfiguration: CodexCLIModel? {
-        codexModels.first(where: { $0.slug == selectedCodexModel })
-    }
-
-    var codexReasoningLevels: [CodexCLIReasoningLevel] {
-        selectedCodexModelConfiguration?.supportedReasoningLevels ?? []
-    }
-
-    var codexSupportsFastMode: Bool {
-        selectedCodexModelConfiguration?.supportsFastMode ?? false
-    }
-
-    var codexFastModeDescription: String? {
-        selectedCodexModelConfiguration?.priorityServiceTier?.description
-    }
-
-    var selectedCodexReasoningDescription: String? {
-        codexReasoningLevels.first(where: { $0.effort == selectedCodexReasoningEffort })?.description
+    /// Display name from the last model refresh, or the model ID.
+    func selectedModelName(for provider: AIProvider) -> String {
+        let id = selectedModel(for: provider)
+        return models(for: provider).first(where: { $0.id == id })?.displayName ?? id
     }
 
     var isAccessibilityGranted: Bool {
@@ -241,7 +233,9 @@ final class DiscoveryStore: ObservableObject {
     }
 
     func replaceCapturedText(_ capture: TextCaptureResult) {
-        stopAIResponses()
+        // Composer and Review do not depend on the captured text, so keep them running.
+        stopTranslation()
+        stopDetail()
         capturedText = capture.text.isEmpty ? SampleText.defaultSourceText : capture.text
         captureStatusMessage = capture.statusMessage
         selectedPhrase = nil
@@ -334,33 +328,6 @@ final class DiscoveryStore: ObservableObject {
         }
     }
 
-    func selectCodexModel(_ model: String) {
-        selectedCodexModel = model
-        UserDefaults.standard.set(model, forKey: selectedCodexModelKey)
-        reconcileCodexSpeedSettings()
-        codexStatusMessage = "Codex CLI model set to \(selectedCodexModelDisplayName)."
-        if selectedProvider == .codexCLI, isActiveProviderConfigured {
-            translationStatusMessage = providerReadyMessage(for: .codexCLI)
-            regenerateAIResponses()
-        }
-    }
-
-    func selectCodexReasoningEffort(_ effort: String) {
-        selectedCodexReasoningEffort = effort
-        reconcileCodexSpeedSettings()
-        codexStatusMessage = "Codex CLI reasoning set to \(selectedCodexReasoningEffort.capitalized)."
-        regenerateCodexResponsesIfReady()
-    }
-
-    func setCodexFastModeEnabled(_ isEnabled: Bool) {
-        isCodexFastModeEnabled = isEnabled && codexSupportsFastMode
-        UserDefaults.standard.set(isCodexFastModeEnabled, forKey: codexFastModeKey)
-        codexStatusMessage = isCodexFastModeEnabled
-            ? "Codex CLI Fast mode enabled. It uses increased subscription usage."
-            : "Codex CLI Fast mode disabled."
-        regenerateCodexResponsesIfReady()
-    }
-
     func selectProvider(_ provider: AIProvider) {
         selectedProvider = provider
         UserDefaults.standard.set(provider.rawValue, forKey: selectedProviderKey)
@@ -369,7 +336,7 @@ final class DiscoveryStore: ObservableObject {
             regenerateAIResponses()
         } else {
             stopAIResponses()
-            if provider == .appleIntelligence || provider == .codexCLI {
+            if provider == .appleIntelligence {
                 germanTranslation = ""
                 selectedPhrase = nil
                 composerOutputs = .empty
@@ -387,6 +354,7 @@ final class DiscoveryStore: ObservableObject {
 
     func beginShortcutRecording() {
         stopShortcutRecording()
+        shortcutMessage = nil
         isRecordingShortcut = true
         shortcutRecordingMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else {
@@ -412,171 +380,156 @@ final class DiscoveryStore: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func selectOpenRouterModel(_ model: String) {
-        selectedOpenRouterModel = model
-        UserDefaults.standard.set(model, forKey: selectedOpenRouterModelKey)
-        openRouterStatusMessage = hasOpenRouterAPIKey ? "OpenRouter model set to \(selectedOpenRouterModelText)." : "Add an OpenRouter API key to use \(selectedOpenRouterModelText)."
-        if selectedProvider == .openRouter {
-            translationStatusMessage = providerReadyMessage(for: .openRouter)
+    func selectModel(_ model: String, for provider: AIProvider) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider == .ollama {
+            selectOllamaModel(trimmed)
+            return
         }
-    }
-
-    func applyOpenRouterModelSelection() {
-        selectOpenRouterModel(selectedOpenRouterModel)
-        if selectedProvider == .openRouter, isActiveProviderConfigured {
-            regenerateAIResponses()
-        }
-    }
-
-    func saveOpenRouterAPIKey() {
-        let apiKey = openRouterAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !apiKey.isEmpty else {
-            openRouterStatusMessage = "Enter an OpenRouter API key before saving."
+        guard provider.requiresAPIKey, trimmed != selectedModel(for: provider) else {
             return
         }
 
-        do {
-            try KeychainPasswordStore.save(
-                apiKey,
-                service: openRouterKeychainService,
-                account: openRouterKeychainAccount
-            )
-            openRouterAPIKeyInput = ""
-            cachedOpenRouterAPIKey = apiKey
-            hasOpenRouterAPIKey = true
-            UserDefaults.standard.set(true, forKey: openRouterHasAPIKeyKey)
-            openRouterStatusMessage = "OpenRouter API key saved in Keychain."
-            if selectedProvider == .openRouter {
-                translationStatusMessage = providerReadyMessage(for: .openRouter)
+        cloudModelSelections[provider] = trimmed
+        if let key = provider.modelDefaultsKey {
+            UserDefaults.standard.set(trimmed, forKey: key)
+        }
+        providerStatusMessages[provider] = trimmed.isEmpty
+            ? "Choose a model for \(provider.name)."
+            : "\(provider.name) model set to \(selectedModelName(for: provider))."
+        if selectedProvider == provider {
+            translationStatusMessage = providerReadyMessage(for: provider)
+            if isProviderConfigured(provider) {
                 regenerateAIResponses()
             }
-        } catch {
-            openRouterStatusMessage = "Could not save OpenRouter API key."
         }
     }
 
-    func forgetOpenRouterAPIKey() {
-        KeychainPasswordStore.delete(
-            service: openRouterKeychainService,
-            account: openRouterKeychainAccount
-        )
-        openRouterAPIKeyInput = ""
-        cachedOpenRouterAPIKey = nil
-        hasOpenRouterAPIKey = false
-        UserDefaults.standard.set(false, forKey: openRouterHasAPIKeyKey)
-        openRouterStatusMessage = "OpenRouter API key removed."
-        if selectedProvider == .openRouter {
+    /// Catches keys that cannot work before they are saved. Returns nil when the key looks fine.
+    nonisolated static func apiKeyFormatWarning(_ key: String, for provider: AIProvider) -> String? {
+        switch provider {
+        case .anthropic:
+            if key.hasPrefix("sk-ant-oat") {
+                return "This is a Claude subscription (OAuth) token, not an API key. Create an API key in the Claude Console (platform.claude.com > API Keys)."
+            }
+            if !key.hasPrefix("sk-ant-") {
+                return "This does not look like a Claude API key. Claude API keys start with \"sk-ant-api\"."
+            }
+        case .openAI:
+            if !key.hasPrefix("sk-") {
+                return "This does not look like an OpenAI API key. OpenAI keys start with \"sk-\"."
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    func saveAPIKey(for provider: AIProvider) {
+        let apiKey = (apiKeyInputs[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else {
+            providerStatusMessages[provider] = "Enter your \(provider.apiKeyLabel) before saving."
+            return
+        }
+
+        if let warning = Self.apiKeyFormatWarning(apiKey, for: provider) {
+            providerStatusMessages[provider] = warning
+            return
+        }
+
+        do {
+            try apiKeyStore.setKey(apiKey, for: provider)
+        } catch {
+            providerStatusMessages[provider] = "Could not save the key. \(userMessage(for: error))"
+            return
+        }
+
+        apiKeyInputs[provider] = ""
+        setHasAPIKey(true, for: provider)
+        providerStatusMessages[provider] = "Key stored in Keychain."
+        if selectedProvider == provider {
+            translationStatusMessage = providerReadyMessage(for: provider)
+            if isProviderConfigured(provider) {
+                regenerateAIResponses()
+            }
+        }
+    }
+
+    func removeAPIKey(for provider: AIProvider) {
+        do {
+            try apiKeyStore.removeKey(for: provider)
+        } catch {
+            providerStatusMessages[provider] = "Could not remove the key. \(userMessage(for: error))"
+            return
+        }
+
+        apiKeyInputs[provider] = ""
+        setHasAPIKey(false, for: provider)
+        providerStatusMessages[provider] = "Key removed."
+        if selectedProvider == provider {
             stopAIResponses()
             germanTranslation = ""
-            translationStatusMessage = providerReadyMessage(for: .openRouter)
-            detailStatusMessage = selectedWordText == nil ? "Click a word to explain it." : providerMissingConfigurationMessage(for: .openRouter, action: "explain this word")
+            translationStatusMessage = providerReadyMessage(for: provider)
+            detailStatusMessage = selectedWordText == nil ? "Click a word to explain it." : providerMissingConfigurationMessage(for: provider, action: "explain this word")
         }
     }
 
-    func testOpenRouterConnection() async {
-        guard hasOpenRouterAPIKey else {
-            openRouterStatusMessage = "Add an OpenRouter API key before testing."
+    func refreshModels(for provider: AIProvider) async {
+        guard provider.requiresAPIKey else {
             return
         }
-        guard !selectedOpenRouterModelText.isEmpty else {
-            openRouterStatusMessage = "Enter an OpenRouter model ID before testing."
+        guard hasAPIKey(provider) else {
+            providerStatusMessages[provider] = "Add your \(provider.apiKeyLabel) before refreshing models."
             return
         }
 
-        isTestingOpenRouter = true
-        openRouterStatusMessage = "Testing OpenRouter with \(selectedOpenRouterModelText)..."
-        defer { isTestingOpenRouter = false }
+        busyProviders.insert(provider)
+        providerStatusMessages[provider] = "Loading \(provider.name) models..."
+        defer { busyProviders.remove(provider) }
 
         do {
-            _ = try await askOpenRouter(prompt: "Reply with OK.")
-            openRouterStatusMessage = "OpenRouter connection works with \(selectedOpenRouterModelText)."
-        } catch {
-            openRouterStatusMessage = "OpenRouter test failed. Check the API key, model ID, and account credits."
-        }
-    }
-
-    func refreshCodexStatusAndModels() async {
-        codexCatalogLoadState.beginLiveRefresh()
-        codexRunner = CodexCLIRunner()
-        isCheckingCodex = true
-        codexReadiness = .checking
-        codexStatusMessage = codexReadiness.message
-        defer { isCheckingCodex = false }
-
-        let readiness = await codexRunner.checkReadiness()
-        codexReadiness = readiness
-        guard readiness.isReady else {
-            codexStatusMessage = readiness.message
-            updateCodexProviderAfterReadinessChange()
-            return
-        }
-
-        do {
-            let models = try await codexRunner.fetchModels()
-            applyCodexModels(models)
-            codexStatusMessage = models.isEmpty
-                ? "Codex CLI is ready. No selectable models were returned; CLI Default remains available."
-                : "Codex CLI is ready. \(models.count) model\(models.count == 1 ? "" : "s") available."
-        } catch {
-            codexStatusMessage = codexModels.isEmpty
-                ? "Codex CLI is authenticated, but model refresh failed. CLI Default remains available."
-                : "Live model refresh failed. The bundled CLI catalog remains available."
-        }
-
-        updateCodexProviderAfterReadinessChange()
-    }
-
-    func loadBundledCodexModelsIfNeeded() async {
-        guard codexModels.isEmpty,
-              !isCheckingCodex,
-              let requestID = codexCatalogLoadState.beginBundledLoad() else {
-            return
-        }
-        codexRunner = CodexCLIRunner()
-
-        do {
-            let models = try await codexRunner.fetchBundledModels()
-            guard codexModels.isEmpty,
-                  codexCatalogLoadState.shouldApplyBundledResult(requestID: requestID) else {
-                return
+            let models = try await makeClient(for: provider).listModels()
+            providerModels[provider] = models
+            if models.isEmpty {
+                providerStatusMessages[provider] = "\(provider.name) returned no models."
+            } else {
+                let count = "\(models.count) model\(models.count == 1 ? "" : "s") available."
+                providerStatusMessages[provider] = selectedModel(for: provider).isEmpty ? "\(count) Choose one." : count
             }
-            codexModels = models
-            if !models.isEmpty, !codexReadiness.isReady {
-                codexStatusMessage = "Loaded \(models.count) models from the installed CLI. Refresh to verify account availability."
-            }
-        } catch {
-            // Readiness and live Refresh provide the actionable installation error.
-        }
-    }
-
-    func testCodexConnection() async {
-        codexRunner = CodexCLIRunner()
-        isCheckingCodex = true
-        codexStatusMessage = "Testing Codex CLI with \(selectedCodexModelDisplayName)..."
-        defer { isCheckingCodex = false }
-
-        let readiness = await codexRunner.checkReadiness()
-        codexReadiness = readiness
-        guard readiness.isReady else {
-            codexStatusMessage = readiness.message
-            updateCodexProviderAfterReadinessChange()
-            return
-        }
-
-        do {
-            _ = try await codexRunner.generate(
-                prompt: "Reply with OK only.",
-                modelSlug: selectedCodexModel.isEmpty ? nil : selectedCodexModel,
-                options: codexExecutionOptions
-            )
-            codexStatusMessage = "Codex CLI connection works with \(selectedCodexModelDisplayName)."
-            updateCodexProviderAfterReadinessChange()
         } catch is CancellationError {
-            codexStatusMessage = "Codex CLI test stopped."
+            providerStatusMessages[provider] = "Model refresh stopped."
         } catch {
-            codexReadiness = .unavailable(.commandFailed)
-            codexStatusMessage = "Codex CLI test failed. Check authentication, model access, and usage limits."
-            updateCodexProviderAfterReadinessChange()
+            providerStatusMessages[provider] = "Could not load models. \(userMessage(for: error))"
+        }
+    }
+
+    func testConnection(for provider: AIProvider) async {
+        guard provider.requiresAPIKey else {
+            return
+        }
+        guard hasAPIKey(provider) else {
+            providerStatusMessages[provider] = "Add your \(provider.apiKeyLabel) before testing."
+            return
+        }
+        let model = selectedModel(for: provider)
+        guard !model.isEmpty else {
+            providerStatusMessages[provider] = provider.usesModelPicker
+                ? "Refresh models and choose one before testing."
+                : "Enter a model ID before testing."
+            return
+        }
+
+        busyProviders.insert(provider)
+        providerStatusMessages[provider] = "Testing \(provider.name) with \(selectedModelName(for: provider))..."
+        defer { busyProviders.remove(provider) }
+
+        do {
+            _ = try await makeClient(for: provider).complete(prompt: "Reply with OK.", model: model)
+            providerStatusMessages[provider] = "\(provider.name) connection works with \(selectedModelName(for: provider))."
+        } catch is CancellationError {
+            providerStatusMessages[provider] = "Test stopped."
+        } catch {
+            providerStatusMessages[provider] = "Test failed. \(userMessage(for: error))"
         }
     }
 
@@ -632,21 +585,8 @@ final class DiscoveryStore: ObservableObject {
         isCheckingOllama = true
         defer { isCheckingOllama = false }
 
-        guard let url = URL(string: "http://localhost:11434/api/tags") else {
-            ollamaStatusMessage = "Ollama URL is invalid."
-            return
-        }
-
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-                ollamaModels = []
-                ollamaStatusMessage = "Ollama responded unexpectedly. Check that the local server is healthy."
-                return
-            }
-
-            let tags = try JSONDecoder().decode(OllamaTagsResponse.self, from: data)
-            let models = tags.models.map(\.name).sorted()
+            let models = try await OllamaClient().listModels().map(\.id)
             ollamaModels = models
 
             if models.isEmpty {
@@ -658,14 +598,19 @@ final class DiscoveryStore: ObservableObject {
                 }
                 ollamaStatusMessage = "Ollama is running. \(models.count) local model\(models.count == 1 ? "" : "s") available."
             }
-        } catch {
+        } catch is CancellationError {
+            return
+        } catch ProviderError.unreachable, ProviderError.timedOut {
             ollamaModels = []
             ollamaStatusMessage = "Ollama is not running at localhost:11434."
+        } catch {
+            ollamaModels = []
+            ollamaStatusMessage = "Ollama responded unexpectedly. Check that the local server is healthy."
         }
     }
 
+    /// Restarts only translation and the selected-word detail. Composer and Review are left alone.
     func regenerateAIResponses() {
-        stopAIResponses()
         regenerateTranslation()
         regenerateSelectedDetail()
     }
@@ -701,41 +646,45 @@ final class DiscoveryStore: ObservableObject {
     }
 
     func stopTranslation() {
+        let wasRunning = translationTask != nil
         translationTask?.cancel()
         translationTask = nil
         translationRequestID = nil
         isGeneratingTranslation = false
-        if isActiveProviderConfigured {
+        if wasRunning {
             translationStatusMessage = "Stopped."
         }
     }
 
     func stopDetail() {
+        let wasRunning = detailTask != nil
         detailTask?.cancel()
         detailTask = nil
         detailRequestID = nil
         isGeneratingDetail = false
-        if isActiveProviderConfigured {
-            detailStatusMessage = selectedWordText == nil ? "Click a word to explain it." : "Stopped."
+        if wasRunning {
+            detailStatusMessage = "Stopped."
         }
     }
 
     func stopComposer() {
+        let wasRunning = composerTask != nil
         composerTask?.cancel()
         composerTask = nil
         composerRequestID = nil
         isGeneratingComposer = false
-        if isActiveProviderConfigured {
+        if wasRunning {
             composerStatusMessage = "Stopped."
         }
     }
 
     func stopReview() {
+        let wasRunning = reviewTask != nil
         reviewTask?.cancel()
         reviewTask = nil
         reviewRequestID = nil
         isGeneratingReview = false
-        if isActiveProviderConfigured {
+        if wasRunning {
             reviewStatusMessage = "Stopped."
         }
     }
@@ -772,7 +721,7 @@ final class DiscoveryStore: ObservableObject {
             } catch {
                 guard translationRequestID == requestID else { return }
                 germanTranslation = ""
-                translationStatusMessage = providerRequestFailureMessage
+                translationStatusMessage = requestFailureMessage(for: error)
             }
             guard translationRequestID == requestID else { return }
             isGeneratingTranslation = false
@@ -830,7 +779,7 @@ final class DiscoveryStore: ObservableObject {
             } catch {
                 guard detailRequestID == requestID else { return }
                 selectedPhrase = nil
-                detailStatusMessage = providerRequestFailureMessage
+                detailStatusMessage = requestFailureMessage(for: error)
             }
             guard detailRequestID == requestID else { return }
             isGeneratingDetail = false
@@ -876,7 +825,7 @@ final class DiscoveryStore: ObservableObject {
             } catch {
                 guard composerRequestID == requestID else { return }
                 composerOutputs = .empty
-                composerStatusMessage = providerRequestFailureMessage
+                composerStatusMessage = requestFailureMessage(for: error)
             }
             guard composerRequestID == requestID else { return }
             isGeneratingComposer = false
@@ -939,7 +888,7 @@ final class DiscoveryStore: ObservableObject {
             } catch {
                 guard reviewRequestID == requestID else { return }
                 reviewFeedback = nil
-                reviewStatusMessage = providerRequestFailureMessage
+                reviewStatusMessage = requestFailureMessage(for: error)
             }
             guard reviewRequestID == requestID else { return }
             isGeneratingReview = false
@@ -949,42 +898,46 @@ final class DiscoveryStore: ObservableObject {
     }
 
     private var activeModelDisplayName: String {
-        switch selectedProvider {
+        displayName(for: selectedProvider)
+    }
+
+    private func displayName(for provider: AIProvider) -> String {
+        switch provider {
         case .ollama:
             return selectedOllamaModel
-        case .codexCLI:
-            return "Codex CLI: \(selectedCodexModelDisplayName)"
-        case .openRouter:
-            return "OpenRouter: \(selectedOpenRouterModelText)"
         case .appleIntelligence:
-            return "Apple Intelligence"
+            return provider.name
+        case .openRouter, .openAI, .anthropic:
+            return "\(provider.name): \(selectedModelName(for: provider))"
         }
     }
 
-    private var providerRequestFailureMessage: String {
-        switch selectedProvider {
-        case .ollama:
-            return "Could not reach Ollama. Check that the local server is running."
-        case .codexCLI:
-            return "Codex CLI request failed. Check authentication, model access, and usage limits."
-        case .openRouter:
-            return "OpenRouter request failed. Check the API key, model ID, and account credits."
-        case .appleIntelligence:
+    private func requestFailureMessage(for error: Error) -> String {
+        if selectedProvider == .appleIntelligence {
             return appleIntelligenceStatusMessage
         }
+        return userMessage(for: error)
+    }
+
+    /// User-facing text for a provider or Keychain error. Never contains an API key.
+    private func userMessage(for error: Error) -> String {
+        if let providerError = error as? ProviderError {
+            return providerError.message
+        }
+        if let keychainError = error as? KeychainError {
+            return "Keychain error: \(keychainError.message)"
+        }
+        return error.localizedDescription
     }
 
     private func isProviderConfigured(_ provider: AIProvider) -> Bool {
-        switch provider {
-        case .ollama:
-            return !selectedOllamaModel.isEmpty
-        case .codexCLI:
-            return codexReadiness.isReady
-        case .openRouter:
-            return hasOpenRouterAPIKey && !selectedOpenRouterModelText.isEmpty
-        case .appleIntelligence:
+        if provider == .appleIntelligence {
             return appleIntelligenceReadiness.isReady
         }
+        if provider.requiresAPIKey, !hasAPIKey(provider) {
+            return false
+        }
+        return !selectedModel(for: provider).isEmpty
     }
 
     private func providerReadyMessage(for provider: AIProvider) -> String {
@@ -992,179 +945,61 @@ final class DiscoveryStore: ObservableObject {
             return providerMissingConfigurationMessage(for: provider, action: "translate")
         }
 
-        switch provider {
-        case .ollama:
-            return "Ready to translate with \(selectedOllamaModel)."
-        case .codexCLI:
-            return "Ready to translate with Codex CLI: \(selectedCodexModelDisplayName)."
-        case .openRouter:
-            return "Ready to translate with OpenRouter: \(selectedOpenRouterModelText)."
-        case .appleIntelligence:
-            return "Ready to translate with Apple Intelligence."
-        }
+        return "Ready to translate with \(displayName(for: provider))."
     }
 
     private func providerMissingConfigurationMessage(for provider: AIProvider, action: String) -> String {
-        switch provider {
-        case .ollama:
-            return "Choose a local Ollama model to \(action)."
-        case .codexCLI:
-            return codexReadiness.isReady ? "Codex CLI is ready to \(action)." : codexReadiness.message
-        case .openRouter:
-            if !hasOpenRouterAPIKey {
-                return "Add an OpenRouter API key to \(action)."
-            }
-            return "Enter an OpenRouter model ID to \(action)."
-        case .appleIntelligence:
+        if provider == .appleIntelligence {
             return appleIntelligenceReadiness.isReady ? "Apple Intelligence is ready to \(action)." : appleIntelligenceReadiness.message
         }
+        if provider == .ollama {
+            return "Choose a local Ollama model to \(action)."
+        }
+        if !hasAPIKey(provider) {
+            return "Add your \(provider.apiKeyLabel) in Settings to \(action)."
+        }
+        return provider.usesModelPicker
+            ? "Choose a model for \(provider.name) in Settings to \(action)."
+            : "Enter a model ID for \(provider.name) in Settings to \(action)."
     }
 
     private func askActiveProvider(prompt: String) async throws -> String {
-        switch selectedProvider {
-        case .ollama:
-            return try await askOllama(prompt: prompt)
-        case .codexCLI:
-            return try await codexRunner.generate(
-                prompt: prompt,
-                modelSlug: selectedCodexModel.isEmpty ? nil : selectedCodexModel,
-                options: codexExecutionOptions
-            )
-        case .openRouter:
-            return try await askOpenRouter(prompt: prompt)
-        case .appleIntelligence:
+        let provider = selectedProvider
+        if provider == .appleIntelligence {
             return try await askAppleFoundationModel(prompt: prompt)
         }
+        return try await makeClient(for: provider).complete(prompt: prompt, model: selectedModel(for: provider))
     }
 
-    private var codexExecutionOptions: CodexCLIExecutionOptions {
-        CodexCLIExecutionOptions(
-            reasoningEffort: selectedCodexReasoningEffort.isEmpty ? nil : selectedCodexReasoningEffort,
-            serviceTier: isCodexFastModeEnabled
-                ? selectedCodexModelConfiguration?.priorityServiceTier?.id
-                : nil
-        )
-    }
-
-    private func applyCodexModels(_ models: [CodexCLIModel]) {
-        codexModels = models
-        let resolvedModel = CodexModelSelection.resolve(
-            saved: selectedCodexModel,
-            available: models.map(\.slug)
-        ) ?? ""
-        if resolvedModel != selectedCodexModel {
-            selectedCodexModel = resolvedModel
-            UserDefaults.standard.set(resolvedModel, forKey: selectedCodexModelKey)
+    private func makeClient(for provider: AIProvider) throws -> AIProviderClient {
+        let apiKey = provider.requiresAPIKey ? try storedAPIKey(for: provider) : nil
+        guard let client = try provider.makeClient(apiKey: apiKey) else {
+            throw ProviderError.invalidResponse
         }
-        reconcileCodexSpeedSettings()
+        return client
     }
 
-    private func reconcileCodexSpeedSettings() {
-        let resolved = CodexCLISpeedSelection.resolve(
-            reasoningEffort: selectedCodexReasoningEffort,
-            fastEnabled: isCodexFastModeEnabled,
-            model: selectedCodexModelConfiguration
-        )
-        selectedCodexReasoningEffort = resolved.reasoningEffort ?? ""
-        isCodexFastModeEnabled = resolved.fastEnabled
-        UserDefaults.standard.set(selectedCodexReasoningEffort, forKey: codexReasoningEffortKey)
-        UserDefaults.standard.set(isCodexFastModeEnabled, forKey: codexFastModeKey)
+    /// Reads Keychain at most once per app run (cached in `APIKeyStore`) and syncs the "has key" flags.
+    private func storedAPIKey(for provider: AIProvider) throws -> String {
+        let keys = try apiKeyStore.keys()
+        for keyProvider in AIProvider.keyProviders {
+            setHasAPIKey(keys[keyProvider] != nil, for: keyProvider)
+        }
+        guard let apiKey = keys[provider] else {
+            providerStatusMessages[provider] = "\(provider.apiKeyLabel) was not found in Keychain."
+            throw ProviderError.missingAPIKey(provider: provider.name)
+        }
+        return apiKey
     }
 
-    private func regenerateCodexResponsesIfReady() {
-        guard selectedProvider == .codexCLI, isActiveProviderConfigured else {
+    private func setHasAPIKey(_ hasKey: Bool, for provider: AIProvider) {
+        guard apiKeyFlags[provider] != hasKey else {
             return
         }
-        translationStatusMessage = providerReadyMessage(for: .codexCLI)
-        regenerateAIResponses()
-    }
-
-    private func updateCodexProviderAfterReadinessChange() {
-        guard selectedProvider == .codexCLI else {
-            return
+        apiKeyFlags[provider] = hasKey
+        if let key = provider.hasAPIKeyDefaultsKey {
+            UserDefaults.standard.set(hasKey, forKey: key)
         }
-
-        translationStatusMessage = providerReadyMessage(for: .codexCLI)
-        if codexReadiness.isReady {
-            regenerateAIResponses()
-        } else {
-            stopAIResponses()
-            germanTranslation = ""
-            selectedPhrase = nil
-            detailStatusMessage = selectedWordText == nil
-                ? "Click a word to explain it."
-                : providerMissingConfigurationMessage(for: .codexCLI, action: "explain this word")
-        }
-    }
-
-    private func askOllama(prompt: String) async throws -> String {
-        guard let url = URL(string: "http://localhost:11434/api/generate") else {
-            throw URLError(.badURL)
-        }
-
-        try Task.checkCancellation()
-
-        let requestBody = OllamaGenerateRequest(
-            model: selectedOllamaModel,
-            prompt: prompt,
-            stream: false
-        )
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(requestBody)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Task.checkCancellation()
-
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            throw URLError(.badServerResponse)
-        }
-
-        let result = try JSONDecoder().decode(OllamaGenerateResponse.self, from: data)
-        return result.response.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func askOpenRouter(prompt: String) async throws -> String {
-        guard let url = URL(string: "https://openrouter.ai/api/v1/chat/completions") else {
-            throw URLError(.badURL)
-        }
-        guard let apiKey = openRouterAPIKey() else {
-            throw URLError(.userAuthenticationRequired)
-        }
-
-        try Task.checkCancellation()
-
-        let requestBody = OpenRouterChatCompletionRequest(
-            model: selectedOpenRouterModelText,
-            messages: [
-                OpenRouterChatMessage(role: "user", content: prompt)
-            ],
-            temperature: 0.2
-        )
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(requestBody)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Task.checkCancellation()
-
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-
-        let result = try JSONDecoder().decode(OpenRouterChatCompletionResponse.self, from: data)
-        guard let content = result.choices.first?.message.content.trimmingCharacters(in: .whitespacesAndNewlines),
-              !content.isEmpty else {
-            throw URLError(.zeroByteResource)
-        }
-
-        return content
     }
 
     private func checkAppleIntelligenceReadiness() async throws {
@@ -1321,30 +1156,16 @@ final class DiscoveryStore: ObservableObject {
     }
 #endif
 
-    private func openRouterAPIKey() -> String? {
-        if let cachedOpenRouterAPIKey {
-            return cachedOpenRouterAPIKey
-        }
-
-        guard let apiKey = KeychainPasswordStore.read(
-            service: openRouterKeychainService,
-            account: openRouterKeychainAccount
-        ), !apiKey.isEmpty else {
-            hasOpenRouterAPIKey = false
-            UserDefaults.standard.set(false, forKey: openRouterHasAPIKeyKey)
-            openRouterStatusMessage = "OpenRouter API key was not found in Keychain."
-            return nil
-        }
-
-        cachedOpenRouterAPIKey = apiKey
-        hasOpenRouterAPIKey = true
-        UserDefaults.standard.set(true, forKey: openRouterHasAPIKeyKey)
-        return apiKey
-    }
-
     private func handleShortcutRecordingEvent(_ event: NSEvent) {
         if event.keyCode == UInt16(kVK_Escape) {
             stopShortcutRecording()
+            return
+        }
+
+        let modifiers = GlobalShortcut.carbonModifiers(from: event.modifierFlags)
+        guard GlobalShortcut.hasRequiredModifier(modifiers) else {
+            // Keep recording so the user can try again.
+            shortcutMessage = "Use Command, Control or Option in the shortcut. Shift alone is not enough."
             return
         }
 
@@ -1352,11 +1173,23 @@ final class DiscoveryStore: ObservableObject {
             return
         }
 
+        stopShortcutRecording()
+        guard shortcut != globalShortcut || !isHotKeyRegistered else {
+            shortcutMessage = nil
+            return
+        }
+
+        // Register first. Save only on success, so the old shortcut stays active on failure.
+        let didRegister = shortcutDidChange?(shortcut) ?? false
+        guard didRegister else {
+            shortcutMessage = "This shortcut is used by another app."
+            return
+        }
+
         globalShortcut = shortcut
+        shortcutMessage = nil
         UserDefaults.standard.set(Int(shortcut.keyCode), forKey: shortcutKeyCodeKey)
         UserDefaults.standard.set(Int(shortcut.modifiers), forKey: shortcutModifiersKey)
-        shortcutDidChange?(shortcut)
-        stopShortcutRecording()
     }
 
     private func stopShortcutRecording() {
@@ -1468,7 +1301,7 @@ struct GlobalShortcut: Equatable {
 
     init?(event: NSEvent) {
         let carbonModifiers = GlobalShortcut.carbonModifiers(from: event.modifierFlags)
-        guard carbonModifiers != 0,
+        guard GlobalShortcut.hasRequiredModifier(carbonModifiers),
               event.keyCode != UInt16(kVK_Escape),
               event.charactersIgnoringModifiers?.isEmpty == false else {
             return nil
@@ -1490,7 +1323,7 @@ struct GlobalShortcut: Equatable {
 
         let keyCode = UserDefaults.standard.integer(forKey: keyCodeKey)
         let modifiers = UserDefaults.standard.integer(forKey: modifiersKey)
-        guard modifiers > 0 else {
+        guard hasRequiredModifier(UInt32(modifiers)) else {
             return fallback
         }
 
@@ -1510,7 +1343,12 @@ struct GlobalShortcut: Equatable {
         GlobalShortcut.keyNames[keyCode] ?? "Key \(keyCode)"
     }
 
-    private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+    /// A global shortcut needs Command, Control or Option. Shift alone would block normal typing.
+    static func hasRequiredModifier(_ carbonModifiers: UInt32) -> Bool {
+        carbonModifiers & UInt32(cmdKey | controlKey | optionKey) != 0
+    }
+
+    static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
         var result: UInt32 = 0
         if flags.contains(.command) { result |= UInt32(cmdKey) }
         if flags.contains(.option) { result |= UInt32(optionKey) }
@@ -1584,37 +1422,6 @@ struct GlobalShortcut: Equatable {
     ]
 }
 
-enum AIProvider: String, CaseIterable, Identifiable {
-    case ollama
-    case codexCLI
-    case openRouter
-    case appleIntelligence
-
-    var id: String { rawValue }
-
-    var name: String {
-        switch self {
-        case .ollama:
-            return "Ollama"
-        case .codexCLI:
-            return "Codex CLI"
-        case .openRouter:
-            return "OpenRouter"
-        case .appleIntelligence:
-            return "Apple Intelligence"
-        }
-    }
-
-    static func savedValue(forKey key: String, fallback: AIProvider) -> AIProvider {
-        guard let rawValue = UserDefaults.standard.string(forKey: key),
-              let provider = AIProvider(rawValue: rawValue) else {
-            return fallback
-        }
-
-        return provider
-    }
-}
-
 enum AppleIntelligenceReadiness: Equatable {
     case unknown
     case checking
@@ -1670,112 +1477,6 @@ struct AppleReadinessProbe: Decodable {
         }
 
         return try? JSONDecoder().decode(AppleReadinessProbe.self, from: data)
-    }
-}
-
-struct OllamaTagsResponse: Decodable {
-    let models: [OllamaModelInfo]
-}
-
-struct OllamaModelInfo: Decodable {
-    let name: String
-}
-
-struct OllamaGenerateRequest: Encodable {
-    let model: String
-    let prompt: String
-    let stream: Bool
-}
-
-struct OllamaGenerateResponse: Decodable {
-    let response: String
-}
-
-struct OpenRouterChatCompletionRequest: Encodable {
-    let model: String
-    let messages: [OpenRouterChatMessage]
-    let temperature: Double
-}
-
-struct OpenRouterChatMessage: Codable {
-    let role: String
-    let content: String
-}
-
-struct OpenRouterChatCompletionResponse: Decodable {
-    let choices: [OpenRouterChoice]
-}
-
-struct OpenRouterChoice: Decodable {
-    let message: OpenRouterChatMessage
-}
-
-enum KeychainPasswordStore {
-    static func read(service: String, account: String) -> String? {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account,
-            kSecReturnData: true,
-            kSecMatchLimit: kSecMatchLimitOne
-        ]
-
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data else {
-            return nil
-        }
-
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func save(_ password: String, service: String, account: String) throws {
-        let data = Data(password.utf8)
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account
-        ]
-        let attributes: [CFString: Any] = [
-            kSecValueData: data,
-            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]
-
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return
-        }
-
-        guard updateStatus == errSecItemNotFound else {
-            throw NSError(
-                domain: NSOSStatusErrorDomain,
-                code: Int(updateStatus),
-                userInfo: nil
-            )
-        }
-
-        var addQuery = query
-        addQuery[kSecValueData] = data
-        addQuery[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw NSError(
-                domain: NSOSStatusErrorDomain,
-                code: Int(addStatus),
-                userInfo: nil
-            )
-        }
-    }
-
-    static func delete(service: String, account: String) {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account
-        ]
-        SecItemDelete(query as CFDictionary)
     }
 }
 
@@ -1916,11 +1617,11 @@ struct ReviewFeedback: Equatable {
             rating: "Needs review",
             score: "?",
             correctedSentence: trimmed,
-            whatWorks: "The local model returned an unstructured response.",
+            whatWorks: "The model returned an unstructured response.",
             improvements: [
                 ReviewImprovement(
                     issue: "Response format",
-                    suggestion: "Try again or use a stronger local model.",
+                    suggestion: "Try again or use a stronger model.",
                     why: "The review mode expects structured JSON so it can show separate sections."
                 )
             ],
@@ -1989,8 +1690,8 @@ struct PhraseExplanation: Identifiable, Equatable {
             phrase: fallbackWord,
             contextTranslations: [],
             meaning: trimmed,
-            contextualMeaning: "The local model returned an unstructured response.",
-            tone: "Ask again or try a stronger local model for cleaner structure.",
+            contextualMeaning: "The model returned an unstructured response.",
+            tone: "Ask again or try a stronger model for cleaner structure.",
             example: "The generated response above is preserved as-is."
         )
     }
@@ -2025,8 +1726,8 @@ struct ComposerOutputs {
 
         return ComposerOutputs(
             casual: trimmed,
-            neutral: "The local model returned an unstructured response.",
-            professional: "Ask again or try a stronger local model for cleaner structure."
+            neutral: "The model returned an unstructured response.",
+            professional: "Ask again or try a stronger model for cleaner structure."
         )
     }
 }
@@ -3036,6 +2737,7 @@ struct ReviewFeedbackView: View {
 
 struct SettingsView: View {
     @ObservedObject var store: DiscoveryStore
+    @StateObject private var loginItem = LoginItemController()
 
     var body: some View {
         ScrollView {
@@ -3051,6 +2753,8 @@ struct SettingsView: View {
                         )
                     )
 
+                    loginItemSettings
+
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(store.shortcutRecordingStatus)
@@ -3065,6 +2769,12 @@ struct SettingsView: View {
                                     store.beginShortcutRecording()
                                 }
                             }
+                        }
+
+                        if let message = store.shortcutMessage {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.red)
                         }
 
                         Text("This shortcut opens the floating popover from the current selection.")
@@ -3124,7 +2834,7 @@ struct SettingsView: View {
 
             if let modelWarning = store.activeProviderConfigurationWarning {
                 warningBox(
-                    title: providerWarningTitle,
+                    title: store.selectedProvider.notReadyTitle,
                     message: modelWarning,
                     actionTitle: nil,
                     action: nil
@@ -3149,128 +2859,19 @@ struct SettingsView: View {
             .accessibilityLabel("AI Provider")
             .pickerStyle(.segmented)
 
-            Text(providerPrivacyMessage)
+            Text(store.selectedProvider.privacyNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             switch store.selectedProvider {
             case .ollama:
                 ollamaSettings
-            case .codexCLI:
-                codexSettings
-            case .openRouter:
-                openRouterSettings
+            case .openRouter, .openAI, .anthropic:
+                APIKeyProviderSettings(store: store, provider: store.selectedProvider)
+                    .id(store.selectedProvider)
             case .appleIntelligence:
                 appleIntelligenceSettings
             }
-        }
-    }
-
-    private var codexSettings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Codex CLI sends selected text to OpenAI using your authenticated Codex account.")
-                .foregroundStyle(.secondary)
-
-            if let executablePath = store.codexExecutablePath {
-                Text("CLI: \(executablePath)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-
-            Picker(
-                "Model",
-                selection: Binding(
-                    get: { store.selectedCodexModel },
-                    set: { store.selectCodexModel($0) }
-                )
-            ) {
-                Text("CLI Default").tag("")
-                if !store.selectedCodexModel.isEmpty,
-                   !store.codexModels.contains(where: { $0.slug == store.selectedCodexModel }) {
-                    Text("\(store.selectedCodexModel) (verifying...)")
-                        .tag(store.selectedCodexModel)
-                }
-                ForEach(store.codexModels) { model in
-                    Text(model.displayName).tag(model.slug)
-                }
-            }
-            .pickerStyle(.menu)
-
-            if !store.codexReasoningLevels.isEmpty {
-                Picker(
-                    "Reasoning",
-                    selection: Binding(
-                        get: { store.selectedCodexReasoningEffort },
-                        set: { store.selectCodexReasoningEffort($0) }
-                    )
-                ) {
-                    ForEach(store.codexReasoningLevels) { level in
-                        Text(level.effort.capitalized).tag(level.effort)
-                    }
-                }
-                .pickerStyle(.menu)
-
-                if let description = store.selectedCodexReasoningDescription {
-                    Text(description)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if store.codexSupportsFastMode {
-                Toggle(
-                    "Fast mode",
-                    isOn: Binding(
-                        get: { store.isCodexFastModeEnabled },
-                        set: { store.setCodexFastModeEnabled($0) }
-                    )
-                )
-
-                if let description = store.codexFastModeDescription {
-                    Text(description)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if !store.selectedCodexModel.isEmpty {
-                Text("Fast mode is not advertised for this model by the installed CLI.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
-                Text(store.codexStatusMessage)
-                    .font(.callout)
-                    .foregroundStyle(store.codexReadiness.isReady ? .primary : .secondary)
-                Spacer()
-                if store.isCheckingCodex {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Button("Refresh Models") {
-                        Task {
-                            await store.refreshCodexStatusAndModels()
-                        }
-                    }
-
-                    Button("Test Codex CLI") {
-                        Task {
-                            await store.testCodexConnection()
-                        }
-                    }
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PrototypeSurface.background)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-            Text("Install Codex CLI and run `codex login` in Terminal before testing. Model discovery comes from the installed CLI and is not hard-coded in this app.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .task {
-            await store.loadBundledCodexModelsIfNeeded()
         }
     }
 
@@ -3325,75 +2926,6 @@ struct SettingsView: View {
         }
     }
 
-    private var openRouterSettings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("OpenRouter sends selected text to OpenRouter and the upstream model provider you choose.")
-                .foregroundStyle(.secondary)
-
-            SecureField("OpenRouter API key", text: $store.openRouterAPIKeyInput)
-                .textFieldStyle(.roundedBorder)
-
-            HStack {
-                Button("Save Key") {
-                    store.saveOpenRouterAPIKey()
-                }
-                .disabled(store.openRouterAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button("Forget Key") {
-                    store.forgetOpenRouterAPIKey()
-                }
-                .disabled(!store.hasOpenRouterAPIKey)
-
-                Spacer()
-
-                Text(store.hasOpenRouterAPIKey ? "Key stored in Keychain" : "No key stored")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
-                TextField(
-                    "Model ID",
-                    text: Binding(
-                        get: { store.selectedOpenRouterModel },
-                        set: { store.selectOpenRouterModel($0) }
-                    )
-                )
-                .textFieldStyle(.roundedBorder)
-                .onSubmit {
-                    store.applyOpenRouterModelSelection()
-                }
-
-                Button("Use Model") {
-                    store.applyOpenRouterModelSelection()
-                }
-                .disabled(store.selectedOpenRouterModelText.isEmpty)
-            }
-
-            HStack {
-                Text(store.openRouterStatusMessage)
-                    .font(.callout)
-                    .foregroundStyle(store.hasOpenRouterAPIKey ? .primary : .secondary)
-                Spacer()
-                if store.isTestingOpenRouter {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Button("Test Connection") {
-                        Task {
-                            await store.testOpenRouterConnection()
-                        }
-                    }
-                    .disabled(!store.hasOpenRouterAPIKey || store.selectedOpenRouterModelText.isEmpty)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PrototypeSurface.background)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-        }
-    }
-
     private var appleIntelligenceSettings: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Apple Intelligence runs on this Mac when available. It needs supported hardware, enabled system settings, ready local models, and installed translation languages. To install languages, open System Settings > General > Language & Region > Translation Languages, then download both Mine and Theirs.")
@@ -3433,6 +2965,47 @@ struct SettingsView: View {
     }
 
 
+    private var loginItemSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(
+                "Open at login",
+                isOn: Binding(
+                    get: { loginItem.isEnabled },
+                    set: { loginItem.setEnabled($0) }
+                )
+            )
+            .disabled(!loginItem.isAvailable)
+
+            if !loginItem.isAvailable {
+                Text("Only available in the packaged app.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if loginItem.requiresApproval {
+                HStack {
+                    Text("Allow Context Translate in System Settings > General > Login Items.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Open Login Items") {
+                        loginItem.openLoginItemsSettings()
+                    }
+                }
+            }
+
+            if let errorMessage = loginItem.errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .onAppear { loginItem.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItem.refresh()
+        }
+    }
+
     private func settingsSection<Content: View>(
         _ title: String,
         @ViewBuilder content: () -> Content
@@ -3471,28 +3044,131 @@ struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private var providerPrivacyMessage: String {
-        switch store.selectedProvider {
-        case .ollama:
-            return "Ollama keeps model calls local on this Mac."
-        case .codexCLI:
-            return "Codex CLI uses OpenAI cloud models. Selected text and prompts leave this Mac."
-        case .openRouter:
-            return "OpenRouter uses cloud models. Selected text and prompts leave this Mac."
-        case .appleIntelligence:
-            return "Apple Intelligence uses Apple on-device features when this Mac is eligible and ready."
+}
+
+/// Settings for providers that use an API key: OpenRouter, OpenAI and Claude.
+struct APIKeyProviderSettings: View {
+    @ObservedObject var store: DiscoveryStore
+    let provider: AIProvider
+    @State private var modelDraft = ""
+    @FocusState private var isModelFieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SecureField(
+                provider.apiKeyLabel,
+                text: Binding(
+                    get: { store.apiKeyInputs[provider] ?? "" },
+                    set: { store.apiKeyInputs[provider] = $0 }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+                store.saveAPIKey(for: provider)
+            }
+
+            HStack {
+                Button("Save Key") {
+                    store.saveAPIKey(for: provider)
+                }
+                .disabled((store.apiKeyInputs[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("Remove Key") {
+                    store.removeAPIKey(for: provider)
+                }
+                .disabled(!store.hasAPIKey(provider))
+
+                Spacer()
+
+                Text(store.hasAPIKey(provider) ? "Key stored in Keychain." : "No key stored.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if provider.usesModelPicker {
+                modelPicker
+            } else {
+                modelTextField
+            }
+
+            HStack {
+                Text(store.statusMessage(for: provider))
+                    .font(.callout)
+                    .foregroundStyle(store.hasAPIKey(provider) ? .primary : .secondary)
+                Spacer()
+                if store.isBusy(provider) {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button("Test Connection") {
+                        Task {
+                            await store.testConnection(for: provider)
+                        }
+                    }
+                    .disabled(!store.hasAPIKey(provider) || store.selectedModel(for: provider).isEmpty)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PrototypeSurface.background)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
 
-    private var providerWarningTitle: String {
-        switch store.selectedProvider {
-        case .codexCLI:
-            return "Codex CLI is not ready"
-        case .appleIntelligence:
-            return "Apple Intelligence is not ready"
-        case .ollama, .openRouter:
-            return "No model configured"
+    private var modelPicker: some View {
+        HStack {
+            Picker(
+                "Model",
+                selection: Binding(
+                    get: { store.selectedModel(for: provider) },
+                    set: { store.selectModel($0, for: provider) }
+                )
+            ) {
+                let models = store.models(for: provider)
+                let selected = store.selectedModel(for: provider)
+                if selected.isEmpty {
+                    Text("Choose a model").tag("")
+                } else if !models.contains(where: { $0.id == selected }) {
+                    Text(selected).tag(selected)
+                }
+                ForEach(models) { model in
+                    Text(model.displayName).tag(model.id)
+                }
+            }
+            .pickerStyle(.menu)
+
+            Button("Refresh Models") {
+                Task {
+                    await store.refreshModels(for: provider)
+                }
+            }
+            .disabled(!store.hasAPIKey(provider) || store.isBusy(provider))
         }
+    }
+
+    /// Commits the model ID on submit, focus loss, or "Use Model", not on every keystroke.
+    private var modelTextField: some View {
+        HStack {
+            TextField("Model ID", text: $modelDraft)
+                .textFieldStyle(.roundedBorder)
+                .focused($isModelFieldFocused)
+                .onSubmit(commitModelDraft)
+                .onChange(of: isModelFieldFocused) { isFocused in
+                    if !isFocused {
+                        commitModelDraft()
+                    }
+                }
+
+            Button("Use Model", action: commitModelDraft)
+                .disabled(modelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .onAppear {
+            modelDraft = store.selectedModel(for: provider)
+        }
+    }
+
+    private func commitModelDraft() {
+        store.selectModel(modelDraft, for: provider)
     }
 }
 
@@ -3630,24 +3306,57 @@ enum TextCaptureService {
         return nonEmpty(selectedText)
     }
 
+    enum ClipboardRestoreAction: Equatable {
+        /// The copy did not change the clipboard. Do not touch it.
+        case leaveUntouched
+        /// Our copy is still on the clipboard. Put the previous items back.
+        case restorePrevious
+        /// Someone else wrote after our copy. Keep their content.
+        case keepNewerContent
+    }
+
+    static func clipboardRestoreAction(
+        changeCountBeforeCopy: Int,
+        changeCountAfterCopy: Int,
+        currentChangeCount: Int
+    ) -> ClipboardRestoreAction {
+        guard changeCountAfterCopy != changeCountBeforeCopy else {
+            return .leaveUntouched
+        }
+
+        return currentChangeCount == changeCountAfterCopy ? .restorePrevious : .keepNewerContent
+    }
+
     private static func temporaryCopyRestoreSelectedText() -> String? {
         let pasteboard = NSPasteboard.general
         let previousItems = clonePasteboardItems(pasteboard.pasteboardItems ?? [])
-        let previousChangeCount = pasteboard.changeCount
+        let changeCountBeforeCopy = pasteboard.changeCount
 
         sendCopyShortcut()
 
         let deadline = Date().addingTimeInterval(0.35)
-        while Date() < deadline && pasteboard.changeCount == previousChangeCount {
+        while Date() < deadline && pasteboard.changeCount == changeCountBeforeCopy {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.03))
         }
 
-        let didCopySelection = pasteboard.changeCount != previousChangeCount
-        let copiedText = didCopySelection ? nonEmpty(pasteboard.string(forType: .string)) : nil
+        let changeCountAfterCopy = pasteboard.changeCount
+        guard changeCountAfterCopy != changeCountBeforeCopy else {
+            return nil
+        }
 
-        pasteboard.clearContents()
-        if !previousItems.isEmpty {
-            pasteboard.writeObjects(previousItems)
+        let copiedText = nonEmpty(pasteboard.string(forType: .string))
+
+        let action = clipboardRestoreAction(
+            changeCountBeforeCopy: changeCountBeforeCopy,
+            changeCountAfterCopy: changeCountAfterCopy,
+            currentChangeCount: pasteboard.changeCount
+        )
+        if action == .restorePrevious {
+            // An empty clipboard before the copy stays empty after clearContents().
+            pasteboard.clearContents()
+            if !previousItems.isEmpty {
+                pasteboard.writeObjects(previousItems)
+            }
         }
 
         return copiedText
@@ -3709,7 +3418,17 @@ enum SelectionGeometryReader {
             return nil
         }
 
-        return NSPoint(x: bounds.maxX, y: bounds.minY)
+        guard let primaryScreenFrame = NSScreen.screens.first?.frame else {
+            return nil
+        }
+
+        return cocoaAnchor(fromAccessibilityRect: bounds, primaryScreenFrame: primaryScreenFrame)
+    }
+
+    /// `kAXBoundsForRange` gives global coordinates with a top-left origin on the primary screen.
+    /// Cocoa uses a bottom-left origin. Returns the bottom-right corner of the selection in Cocoa coordinates.
+    static func cocoaAnchor(fromAccessibilityRect rect: CGRect, primaryScreenFrame: CGRect) -> NSPoint {
+        NSPoint(x: rect.maxX, y: primaryScreenFrame.maxY - rect.maxY)
     }
 
     private static func focusedElement(in appElement: AXUIElement) -> AXUIElement? {
@@ -3779,6 +3498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var bubblePanel: NSPanel?
     private var store: DiscoveryStore!
     private var hotKeyRef: EventHotKeyRef?
+    private var registeredShortcut: GlobalShortcut?
     private var hotKeyHandler: EventHandlerRef?
     private var bubbleLocalEventMonitor: Any?
     private let firstLaunchCompletedKey = "ContextDiscovery.FirstLaunchCompleted"
@@ -3786,25 +3506,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         let isFirstLaunch = !UserDefaults.standard.bool(forKey: firstLaunchCompletedKey)
-        store = DiscoveryStore(capture: TextCaptureService.captureText())
+        // No capture at launch: no synthetic Cmd+C and nothing is sent to a provider.
+        store = DiscoveryStore(capture: TextCaptureResult(text: SampleText.defaultSourceText, source: .sample))
         store.menuBarVisibilityDidChange = { [weak self] isVisible in
             Task { @MainActor in
                 self?.setMenuBarVisible(isVisible)
             }
         }
-        store.shortcutDidChange = { [weak self] _ in
-            self?.registerHotKey()
+        store.shortcutDidChange = { [weak self] shortcut in
+            self?.registerHotKey(shortcut) ?? false
         }
         setupApplicationMenu()
         NSApp.setActivationPolicy(.accessory)
         setMenuBarVisible(store.showsMenuBarItem)
-        registerHotKey()
-        if isFirstLaunch {
+        if !registerHotKey(store.globalShortcut) {
+            store.shortcutMessage = "This shortcut is used by another app."
+        }
+
+        // Stay in the background on a normal launch (for example at login).
+        // Open Settings on first launch, or when the app has no other way to be reached.
+        let isUnreachable = !store.showsMenuBarItem && !store.isHotKeyRegistered
+        if isFirstLaunch || isUnreachable {
             UserDefaults.standard.set(true, forKey: firstLaunchCompletedKey)
             showAssistant(mode: .normal, recapture: false, selectedTab: .settings)
-        } else {
-            showAssistant(mode: .normal, recapture: false)
         }
+    }
+
+    @MainActor
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showAssistant(mode: .normal, recapture: false, selectedTab: .settings)
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -4040,7 +3771,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func positionBubblePanel(_ panel: NSPanel) {
         let size = savedBubbleSize()
         let anchor = SelectionGeometryReader.selectedTextAnchor() ?? NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.visibleFrame.contains(anchor) } ?? NSScreen.main
+        let screen = NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 900)
         let proposedOrigin = NSPoint(x: anchor.x + 12, y: anchor.y - size.height - 12)
         let origin = NSPoint(
@@ -4116,31 +3847,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Registers the new hotkey first. Only on success the old one is removed.
+    /// On failure the old hotkey stays active. Returns true on success.
     @MainActor
-    private func registerHotKey() {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
+    @discardableResult
+    private func registerHotKey(_ shortcut: GlobalShortcut) -> Bool {
+        if hotKeyRef != nil, registeredShortcut == shortcut {
+            return true
         }
 
         installHotKeyHandlerIfNeeded()
 
         let hotKeyID = EventHotKeyID(signature: "CTXT".fourCharCode, id: 1)
-        let shortcut = store.globalShortcut
-
+        var newHotKeyRef: EventHotKeyRef?
         let status = RegisterEventHotKey(
             shortcut.keyCode,
             shortcut.modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
-            &hotKeyRef
+            &newHotKeyRef
         )
 
-        guard status == noErr else {
+        guard status == noErr, let newHotKeyRef else {
             NSLog("Context discovery hotkey registration failed: \(status)")
-            return
+            store.isHotKeyRegistered = hotKeyRef != nil
+            return false
         }
+
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+        }
+        hotKeyRef = newHotKeyRef
+        registeredShortcut = shortcut
+        store.isHotKeyRegistered = true
+        return true
     }
 
     @MainActor

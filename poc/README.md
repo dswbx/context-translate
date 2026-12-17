@@ -19,18 +19,16 @@ The POC currently includes:
 - composer with tone variants
 - writing review mode
 - local Ollama provider
-- optional OpenRouter provider with Keychain-backed API key storage
-- experimental Codex CLI provider using the user's existing CLI authentication
+- optional OpenRouter, OpenAI and Claude providers with API keys stored in macOS Keychain
 
 ## Run
 
 Requirements:
 
 - macOS
-- Xcode Command Line Tools or Xcode with Swift installed
+- full Xcode (Command Line Tools alone cannot build the SwiftUI macros)
 - optional: Ollama running locally at `localhost:11434`
-- optional: OpenRouter API key
-- optional: Codex CLI installed and authenticated with `codex login`
+- optional: OpenRouter, OpenAI or Anthropic (Claude) API key
 
 From this directory:
 
@@ -38,15 +36,28 @@ From this directory:
 swift run
 ```
 
+If `xcode-select` points to the Command Line Tools, set Xcode for the command:
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift run
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+```
+
 Expected behavior:
 
 - On first launch, the app opens Settings.
+- After that, the app does not open a window at launch. Use the menu bar item or the shortcut. Opening the app again (for example from Finder) shows Settings.
+- If the menu bar item is hidden and the shortcut cannot be registered, the app opens Settings at launch so you can fix it.
 - The app appears in the macOS menu bar as `T`, unless disabled in Settings.
 - Choosing `Open Assistant` opens a floating assistant panel.
 - Pressing `Command+Option+E` opens a floating bubble near the current selection when possible.
 - The app tries Accessibility selection first, then temporary copy-restore, then clipboard fallback.
 - Settings are available from the app menu, the status menu, and `Command+,`.
-- Settings can record a different popover shortcut for this POC.
+- Settings can record a different popover shortcut for this POC. The shortcut needs Command, Control or Option. If another app uses the shortcut, the old shortcut stays active.
+
+### Open at login
+
+Turn on `Open at login` in Settings > App. This works only in the packaged `.app`, not with `swift run`. If macOS asks for approval, use the `Open Login Items` button to allow it in System Settings.
 
 ## Build Interim App Bundle
 
@@ -70,24 +81,32 @@ The manual `Release POC App` GitHub Action increments `VERSION`, commits the bum
 The POC supports:
 
 - **Ollama:** default, local provider. Install/run a model in Ollama, then refresh models in Settings.
-- **OpenRouter:** optional cloud provider. Add an API key in Settings. The key is stored in macOS Keychain.
-- **Codex CLI:** experimental cloud provider. The POC finds an installed Codex executable, checks `codex login status`, discovers selectable models with `codex debug models`, and uses the CLI's existing authentication.
+- **OpenRouter:** optional cloud provider. Add an API key in Settings, enter a model ID, then test.
+- **OpenAI:** optional cloud provider. Uses the OpenAI API directly with your API key.
+- **Claude:** optional cloud provider. Uses the Anthropic API directly with your API key. The default model is Claude Haiku 5.5 (`claude-haiku-5-5`), which is fast.
 - **Apple Intelligence:** optional on-device provider. Select it in Settings, run **Test Apple Intelligence**, and use it only after the readiness test passes.
 
-OpenRouter sends selected text and prompts to OpenRouter and the selected upstream model provider. Codex CLI sends selected text and prompts to OpenAI under the user's authenticated Codex account. Ollama keeps model calls local. Apple Intelligence uses Apple on-device generation when this Mac is eligible, Apple Intelligence is enabled, local models are ready, and the selected translation language pair is installed.
+OpenRouter sends selected text and prompts to OpenRouter and the selected upstream model provider. OpenAI sends selected text and prompts to OpenAI. Claude sends selected text and prompts to Anthropic. Ollama keeps model calls local. Apple Intelligence uses Apple on-device generation when this Mac is eligible, Apple Intelligence is enabled, local models are ready, and the selected translation language pair is installed.
 
-To try Codex CLI:
+All API keys are stored in one macOS Keychain item. The app reads it once per run, when a key is first needed. Keys stay saved for the next run. After an update of the ad-hoc signed app, macOS can ask one time for Keychain access.
 
-1. Install Codex CLI separately.
-2. Run `codex login` in Terminal and complete the browser flow.
-3. Open POC Settings and select **Codex CLI**.
-4. Choose a model from the installed CLI's bundled catalog, which loads without a network refresh.
-5. Choose a **Reasoning** level. **Low** is the default for faster language-assistance requests.
-6. Enable **Fast mode** when the selected model advertises it. Fast uses the CLI's priority service tier and increased subscription usage.
-7. Click **Refresh Models** to verify the current live catalog and account availability.
-8. Click **Test Codex CLI** before using Explain, Composer, or Review.
+To use OpenAI:
 
-The POC does not read or store Codex credentials, configuration, or model-cache files. Reasoning choices and Fast availability come from the installed CLI catalog rather than model-name checks. Codex CLI is a coding agent and carries substantially more prompt overhead than a direct model API, so this provider remains a discovery experiment rather than the recommended default.
+1. Open Settings and select **OpenAI**.
+2. Paste your OpenAI API key and click **Save Key**.
+3. Click **Refresh Models**.
+4. Pick a model. The app has no default OpenAI model.
+5. Click **Test Connection**.
+
+To use Claude:
+
+1. Open Settings and select **Claude**.
+2. Paste your Anthropic API key and click **Save Key**.
+3. Click **Refresh Models** if you want a model other than Claude Haiku 5.5.
+4. Pick a model.
+5. Click **Test Connection**.
+
+If a request fails, the status line shows the reason, for example a rejected key, no credits, or a rate limit.
 
 Apple Intelligence readiness checks both Foundation Models generation and Apple Translation with the current Mine/Theirs languages. If Apple Intelligence later becomes unavailable while selected, the POC shows the Apple-specific failure reason and does not silently fall back to Ollama or OpenRouter.
 
@@ -118,7 +137,7 @@ To simulate a first launch, quit the POC and run:
 bash scripts/reset-settings.sh
 ```
 
-This clears the POC's known `UserDefaults` keys and removes the OpenRouter API key from macOS Keychain.
+This clears the POC's known `UserDefaults` keys and removes all stored API keys from macOS Keychain.
 It also resets first-launch onboarding, menu-bar visibility, and the recorded shortcut back to the default.
 
 ### Product Review Questions

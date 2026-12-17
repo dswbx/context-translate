@@ -4,10 +4,9 @@ set -euo pipefail
 KEYS=(
   "ContextDiscovery.SelectedOllamaModel"
   "ContextDiscovery.SelectedProvider"
-  "ContextDiscovery.SelectedCodexModel"
-  "ContextDiscovery.CodexReasoningEffort"
-  "ContextDiscovery.CodexFastMode"
   "ContextDiscovery.SelectedOpenRouterModel"
+  "ContextDiscovery.SelectedOpenAIModel"
+  "ContextDiscovery.SelectedAnthropicModel"
   "ContextDiscovery.MyLanguage"
   "ContextDiscovery.TheirLanguage"
   "ContextDiscovery.ShowsMenuBarItem"
@@ -15,6 +14,8 @@ KEYS=(
   "ContextDiscovery.Shortcut.Modifiers"
   "ContextDiscovery.FirstLaunchCompleted"
   "ContextDiscovery.OpenRouter.HasAPIKey"
+  "ContextDiscovery.OpenAI.HasAPIKey"
+  "ContextDiscovery.Anthropic.HasAPIKey"
   "ContextDiscovery.BubblePanel.size"
   "ContextDiscovery.ExplainTextPaneWidth"
   "NSWindow Frame ContextDiscovery.AssistantPanel"
@@ -32,6 +33,12 @@ for domain in "${DOMAINS[@]}"; do
     defaults delete "$domain" "$key" >/dev/null 2>&1 || true
   done
 done
+
+# All provider API keys live in one item. The second item is the old OpenRouter-only item.
+security delete-generic-password \
+  -s "ContextTranslateDiscovery.APIKeys" \
+  -a "keys" \
+  >/dev/null 2>&1 || true
 
 security delete-generic-password \
   -s "ContextTranslateDiscovery.OpenRouter" \
